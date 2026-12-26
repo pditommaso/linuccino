@@ -79,13 +79,13 @@ rm -r volumes/db        # deletes it
 ## Coding agents
 
 An agent runs commands that a model wrote. In a container it sees the directory you give it, not the rest of your files. There are two images
-ready to use, for linux/arm64 as all images here. The agent gets the current directory, and can change it.
+ready to use. The agent gets the current directory, and can change it.
 
 ### fx
 
 [fx](https://github.com/vercel-labs/fx) is a small agent: one static program, which starts in half a second without `--native`. Its authors call it
-experimental. The image has Python and git for its commands, and settings for an
-[OpenRouter](https://openrouter.ai) API key, with Claude Sonnet as the model:
+experimental. The image has bash and git for its commands, and settings for [OpenRouter](https://openrouter.ai), OpenAI and Anthropic. It uses
+OpenRouter, with Claude Sonnet, unless told otherwise:
 
 ```sh
 # An interactive session; /quit ends it
@@ -93,7 +93,7 @@ experimental. The image has Python and git for its commands, and settings for an
 
 # One task, then exit
 ./linuccino run -v "$PWD":/work -e OPENROUTER_API_KEY ghcr.io/pditommaso/linuccino-fx \
-  ask 'run the tests with python -m unittest and fix what fails'
+  ask 'fix the typos in the documentation'
 ```
 
 A shell function makes that shorter, and a volume for fx's home keeps the sessions. Use it in the directory of Linuccino, or put
@@ -108,7 +108,7 @@ fxbox() {
 fxbox ask 'explain this project'
 
 # Go on with the last session
-fxbox ask --resume last 'now add a test for negative numbers'
+fxbox ask --resume last 'write that to OVERVIEW.md'
 
 # The prompt from a pipe
 { echo 'Review this change:'; git diff; } | fxbox ask
@@ -117,9 +117,16 @@ fxbox ask --resume last 'now add a test for negative numbers'
 fxbox ask --json 'list the TODO comments' | jq -r .final_output
 ```
 
-Before a command it does not recognise as routine, fx asks the model for a safety check, or asks you in a session. For an
-Anthropic API key, pass `-e ANTHROPIC_API_KEY` and add `--provider anthropic` after `ask`. To use another model, edit `settings.json` in
-`volumes/fx-home`, as [its manual](https://fx.sh/docs/configure-fx/custom-model-connections) says, and pass the key it needs with `-e`.
+Before a command it does not recognise as routine, fx asks the model for a safety check, or asks you in a session. To use another
+provider, pass its key and name it:
+
+```sh
+./linuccino run -v "$PWD":/work -e OPENAI_API_KEY ghcr.io/pditommaso/linuccino-fx ask --provider openai 'explain this project'
+./linuccino run -v "$PWD":/work -e ANTHROPIC_API_KEY ghcr.io/pditommaso/linuccino-fx ask --provider anthropic 'explain this project'
+```
+
+To use another model, edit `settings.json` in `volumes/fx-home`, as
+[its manual](https://fx.sh/docs/configure-fx/custom-model-connections) says, and pass the key it needs with `-e`.
 
 ### Pi
 
@@ -139,14 +146,15 @@ Add `-v pi-home:/root/.pi/agent` to keep settings and sessions.
 
 ### Your own image
 
-The commands an agent runs are those of its image. For other tools, start from one of these, and push the result to a registry:
+The commands an agent runs are those of its image. To run the tests of a project, for example, it needs the project's language. Start from one of these, and push the result to a registry:
 
 ```dockerfile
 FROM ghcr.io/pditommaso/linuccino-fx
 RUN apt-get update && apt-get install -y --no-install-recommends make gcc libc6-dev
 ```
 
-The sources are in [`images/`](../images). `scripts/images.sh` builds them, and GitHub publishes them when they change.
+The sources are in [`images/`](../images). `scripts/images.sh` builds them, for arm64 and amd64, and GitHub publishes them when they change.
+Linuccino uses the arm64 one on any host; Docker can run either.
 
 ### What an agent can still do
 

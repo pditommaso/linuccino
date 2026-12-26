@@ -7,4 +7,4 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 WORKDIR /work
 ENTRYPOINT ["pi"]
 LABEL org.opencontainers.image.source=https://github.com/pditommaso/linuccino \
-      org.opencontainers.image.description="The Pi coding agent, for Linuccino (linux/arm64)"
+      org.opencontainers.image.description="The Pi coding agent, for Linuccino"
