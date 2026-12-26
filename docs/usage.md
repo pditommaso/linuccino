@@ -32,6 +32,8 @@ echo hello | ./linuccino run alpine sha256sum
 ./linuccino run -p 8080:80 -v "$PWD":/usr/share/nginx/html:ro nginx:alpine
 ```
 
+To run a coding agent, see [Coding agents](#coding-agents).
+
 ## Options
 
 Run options are `-e`, `-u`, `-w`, `-v`, `-p`, `--network`, `--entrypoint` and `--pull`, before the image. Machine options such as `--mem MIB` and `--no-jit`
@@ -73,6 +75,86 @@ rm -r volumes/db        # deletes it
 - Links are resolved in the guest, so a link never leads out of the directory. Files, directories and links only: no sockets or pipes.
 - Changes on the host show in the guest after up to a second, but do not trigger its file watchers.
 - `-v` before `run` is something else: it prints timings.
+
+## Coding agents
+
+An agent runs commands that a model wrote. In a container it sees the directory you give it, not the rest of your files. There are two images
+ready to use, for linux/arm64 as all images here. The agent gets the current directory, and can change it.
+
+### fx
+
+[fx](https://github.com/vercel-labs/fx) is a small agent: one static program, which starts in half a second without `--native`. Its authors call it
+experimental. The image has Python and git for its commands, and settings for an
+[OpenRouter](https://openrouter.ai) API key, with Claude Sonnet as the model:
+
+```sh
+# An interactive session; /quit ends it
+./linuccino run -v "$PWD":/work -e OPENROUTER_API_KEY ghcr.io/pditommaso/linuccino-fx
+
+# One task, then exit
+./linuccino run -v "$PWD":/work -e OPENROUTER_API_KEY ghcr.io/pditommaso/linuccino-fx \
+  ask 'run the tests with python -m unittest and fix what fails'
+```
+
+A shell function makes that shorter, and a volume for fx's home keeps the sessions. Use it in the directory of Linuccino, or put
+the full path in place of `$PWD/linuccino` to use it in any project:
+
+```sh
+fxbox() {
+  "$PWD/linuccino" run -v fx-home:/root/.fx -v "$PWD":/work -e OPENROUTER_API_KEY \
+    ghcr.io/pditommaso/linuccino-fx "$@"
+}
+
+fxbox ask 'explain this project'
+
+# Go on with the last session
+fxbox ask --resume last 'now add a test for negative numbers'
+
+# The prompt from a pipe
+{ echo 'Review this change:'; git diff; } | fxbox ask
+
+# The result as JSON, for a script
+fxbox ask --json 'list the TODO comments' | jq -r .final_output
+```
+
+Before a command it does not recognise as routine, fx asks the model for a safety check, or asks you in a session. For an
+Anthropic API key, pass `-e ANTHROPIC_API_KEY` and add `--provider anthropic` after `ask`. To use another model, edit `settings.json` in
+`volumes/fx-home`, as [its manual](https://fx.sh/docs/configure-fx/custom-model-connections) says, and pass the key it needs with `-e`.
+
+### Pi
+
+[Pi](https://github.com/earendil-works/pi) shows that a large Node.js program runs too, its interactive screen included. It is also a case
+for `--native`, on arm64 hosts: Pi starts in 5 s with it, and in about 40 s without. The image has Node.js and git:
+
+```sh
+./linuccino --native --mem 1024 run -v "$PWD":/work -e OPENROUTER_API_KEY ghcr.io/pditommaso/linuccino-pi \
+  --provider openrouter --model anthropic/claude-sonnet-5.6
+
+./linuccino --native --mem 1024 run -v "$PWD":/work -e OPENROUTER_API_KEY ghcr.io/pditommaso/linuccino-pi \
+  --provider openrouter --model anthropic/claude-sonnet-5.6 -p 'explain this project'
+```
+
+For another provider, pass its variable instead, such as `ANTHROPIC_API_KEY`, and name it and its model.
+Add `-v pi-home:/root/.pi/agent` to keep settings and sessions.
+
+### Your own image
+
+The commands an agent runs are those of its image. For other tools, start from one of these, and push the result to a registry:
+
+```dockerfile
+FROM ghcr.io/pditommaso/linuccino-fx
+RUN apt-get update && apt-get install -y --no-install-recommends make gcc libc6-dev
+```
+
+The sources are in [`images/`](../images). `scripts/images.sh` builds them, and GitHub publishes them when they change.
+
+### What an agent can still do
+
+- Change or delete anything in the directory you mount. Commit first, or mount it with `:ro`.
+- Read the API key you pass, and send data out: it has the internet and your local network.
+- With `--native`, the barrier around guest programs is weaker: see [Native mode](native-mode.md).
+
+Linuccino is [not a sandbox for hostile code](status.md).
 
 ## Updates, private images and pull limits
 

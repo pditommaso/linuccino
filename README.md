@@ -27,6 +27,7 @@ If you do not need the JVM, use go-linux: it is faster and more complete.
 - **Network**: internet access and published ports
 - **Volumes**: directories and files of the host, and named volumes
 - **Starts fast**: `hello-world` in about 0.35 s, from a snapshot of a booted kernel
+- **Coding agents**: [ready-made images](docs/usage.md#coding-agents) run fx or Pi on a project of yours, and see only that directory of your files
 - **Compiles hot code**: arm64 instructions become JVM bytecode while the program runs
 - **Native mode**: on arm64 hosts, `--native` runs big programs 5 to 10 times faster, for images you trust
 
@@ -54,6 +55,9 @@ Then:
 # A web server on http://localhost:8080
 ./linuccino run -p 8080:80 -v "$PWD":/usr/share/nginx/html:ro nginx:alpine
 
+# A coding agent on the current directory
+./linuccino run -v "$PWD":/work -e OPENROUTER_API_KEY ghcr.io/pditommaso/linuccino-fx
+
 # Faster, on an arm64 host
 ./linuccino --native run node:22-alpine node -e 'console.log("hi")'
 ```
@@ -62,7 +66,7 @@ Then:
 
 ## Documentation
 
-- [Usage](docs/usage.md): options, network, volumes, private images, snapshots, full distros
+- [Usage](docs/usage.md): options, network, volumes, coding agents, private images, snapshots, full distros
 - [Status](docs/status.md): what works, limitations, security, next steps
 - [Architecture](docs/architecture.md): how it works, the modes, the source files
 - [Native mode](docs/native-mode.md): guest programs as machine code, and what keeps them inside
