@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    paths-ignore: ['**.md', 'LICENSE*', 'assets/COPYING*'] # a push with only these does not run
+    paths-ignore: ['**.md', 'LICENSE*', 'assets/COPYING*', 'images/**', 'scripts/images.sh', '.github/workflows/images.yml'] # a push with only these does not run
   workflow_dispatch:
 permissions:
   contents: read

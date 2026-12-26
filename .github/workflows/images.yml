@@ -1,0 +1,26 @@
+name: Agent images
+
+# Publishes images/ to GitHub Packages; the tag latest moves on master only. New packages start private: make them public once, in their settings
+on:
+  push:
+    paths: ['images/**', 'scripts/images.sh', '.github/workflows/images.yml']
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build again, to take updates of the base images
+        type: boolean
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  images:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - run: scripts/images.sh --push ${{ github.ref_name != 'master' && '--no-latest' || '' }} ${{ inputs.force && '--force' || '' }}
