@@ -1,0 +1,10 @@
+build/
+.gradle/
+cache/
+# Named volumes of `run -v`: the containers' data
+volumes/
+# Restored by scripts/fetch-assets.sh
+assets/*.wasm
+assets/*.erofs
+assets/hello.tar
+assets/init

@@ -1,0 +1,7 @@
+// Downloads the Java that build.gradle asks for, if it is not installed.
+plugins { id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0' }
+
+rootProject.name = 'linuccino'
+
+// In the project, so that CI can keep it.
+buildCache { local { directory = file('.gradle/build-cache') } }

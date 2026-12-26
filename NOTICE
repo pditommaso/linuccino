@@ -1,0 +1,25 @@
+Linuccino
+Copyright (C) 2026 Paolo Di Tommaso
+
+SPDX-License-Identifier: GPL-2.0-or-later
+
+This program is free software; you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation; either version 2 of the License, or (at your option) any later
+version. It is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+A PARTICULAR PURPOSE. See the GNU General Public License in LICENSE.
+
+Parts of the source come from other projects, under the MIT license:
+
+- src/main/java/linuccino/oci/Erofs.java and Tree.java are ported from go-linux
+  (https://github.com/goccy/go-linux), Copyright (c) 2026 Masaaki Goshima.
+  See LICENSE.go-linux.
+- The host side of the kernel follows the SDK of unkernel
+  (https://github.com/pithings/unkernel), Copyright (c) 2026 Pooya Parsa.
+  See LICENSE.unkernel.
+
+gradlew, gradlew.bat and gradle/wrapper are Gradle's, under the Apache License 2.0.
+
+The build downloads unkernel.wasm, which is not part of this source: Linux and
+BusyBox (GPL-2.0-only) with unkernel's own code (GPL-2.0-or-later).

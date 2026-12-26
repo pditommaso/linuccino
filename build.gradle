@@ -1,0 +1,110 @@
+import java.util.zip.CRC32
+
+plugins { id 'java' }
+
+version = '0.1'
+def endive = '1.3.1'
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+def jdk = javaToolchains.launcherFor(java.toolchain).map { it.metadata }
+
+repositories { mavenCentral() }
+
+configurations { translator }
+
+def kernel = layout.buildDirectory.dir('kernel')
+
+// Translates the kernel to JVM classes.
+def translateKernel = tasks.register('translateKernel', JavaExec) {
+    inputs.file 'assets/unkernel.wasm'
+    outputs.dir kernel
+    outputs.cacheIf { true }
+    classpath = configurations.translator
+    mainClass = 'run.endive.build.time.compiler.GeneratorMain'
+    def out = kernel.get().asFile
+    // Then: interpreter fallback, module interface (none), method splitting.
+    args 'assets/unkernel.wasm', 'linuccino.kernel.Vmlinux', "$out/classes", "$out/sources", "$out/classes", 'SILENT', '', 'true'
+    doFirst { out.deleteDir() }
+}
+def kernelClasses = files(kernel.map { it.dir('classes') }) { builtBy translateKernel }
+
+dependencies {
+    translator "run.endive:build-time-compiler:$endive"
+    implementation "run.endive:runtime:$endive"
+    implementation "run.endive:compiler:$endive"
+    implementation 'com.google.code.gson:gson:2.13.2'
+    compileOnly kernelClasses
+}
+
+sourceSets.main.java.srcDir files(kernel.map { it.dir('sources') }) { builtBy translateKernel }
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+// Hooks the arm64 translator into the kernel's emulator.
+def patchKernel = tasks.register('patchKernel', JavaExec) {
+    def out = layout.buildDirectory.dir('patched')
+    inputs.files kernelClasses
+    outputs.dir out
+    classpath = sourceSets.main.output
+    mainClass = 'linuccino.direct.Patch'
+    args kernelClasses.singleFile, out.get().asFile
+}
+
+// An AOT cache is for jars of one size and time. A time made from the content keeps it good for an equal jar built elsewhere.
+def stamp = { File jar -> jar.lastModified = (new CRC32().tap { update(jar.bytes) }.value >>> 1) * 1000 }
+
+def libs = tasks.register('libs', Sync) {
+    from configurations.runtimeClasspath
+    into layout.buildDirectory.dir('lib')
+    doLast { destinationDir.listFiles().each(stamp) }
+}
+
+tasks.named('jar') {
+    destinationDirectory = layout.buildDirectory
+    from patchKernel
+    from kernelClasses
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE // the patched class comes first
+    def runtime = configurations.runtimeClasspath
+    inputs.files runtime
+    // Not a wildcard in the launcher: the order must be the same everywhere for the AOT cache.
+    doFirst { manifest.attributes 'Class-Path': runtime.collect { "lib/$it.name" }.join(' ') }
+    // Java 25 was seen to load old classes from a cache made for another jar, so none may outlive its jar.
+    def stale = files(layout.buildDirectory.file('linuccino.aot'), layout.buildDirectory.file('linuccino.snapshot'))
+    doLast {
+        stale.each { it.delete() }
+        stamp(archiveFile.get().asFile)
+    }
+}
+
+// Tells the launcher which Java to use.
+def javaHome = tasks.register('javaHome') {
+    def out = layout.buildDirectory.file('java-home')
+    def home = jdk.map { it.installationPath.asFile.path }
+    inputs.property 'home', home
+    outputs.file out
+    doLast { out.get().asFile.text = home.get() + '\n' }
+}
+
+// Boots Linux once and saves the machine, for `run` to go on from.
+def snapshot = tasks.register('snapshot', Exec) {
+    dependsOn javaHome
+    inputs.files tasks.named('jar'), libs, 'linuccino', 'assets/unkernel.wasm', 'assets/init'
+    outputs.file layout.buildDirectory.file('linuccino.snapshot')
+    outputs.cacheIf { true }
+    commandLine './linuccino', '--make-snapshot', 'build/linuccino.snapshot'
+}
+
+// A training run, which makes the AOT cache for that Java.
+def aot = tasks.register('aot', Exec) {
+    dependsOn javaHome, snapshot
+    inputs.files tasks.named('jar'), libs, 'linuccino', 'scripts/aot.sh', 'assets/debian.erofs'
+    inputs.property 'java', jdk.map { "$it.vendor $it.jvmVersion ${System.getProperty('os.name')} ${System.getProperty('os.arch')}".toString() }
+    inputs.property 'options', System.getenv('JAVA_OPTS') ?: ''
+    outputs.file layout.buildDirectory.file('linuccino.aot')
+    outputs.cacheIf { true }
+    commandLine 'scripts/aot.sh'
+}
+
+tasks.named('assemble') { dependsOn libs, javaHome, snapshot, aot }

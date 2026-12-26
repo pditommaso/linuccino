@@ -1,0 +1,22 @@
+#!/bin/sh
+# Boot Linux on the JVM, with the Java 25 that built it.
+export LINUCCINO_CWD="$PWD" # where a relative path of -v starts
+cd "$(dirname "$0")" || exit 1
+# On a terminal, Main switches to raw mode just before it boots. Restored here on exit.
+unset LINUCCINO_TTY
+if [ -t 0 ] && [ -t 1 ]; then
+  saved=$(stty -g)
+  trap 'stty "$saved"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  size=$(stty size)
+  export LINUCCINO_TTY=1 LINES=${size% *} COLUMNS=${size#* }
+fi
+# Made by the build for its Java. Java checks that it fits, and starts without it if not.
+aot=; case "$JAVA_OPTS" in *-XX:AOT*) ;; *) [ -f build/linuccino.aot ] && aot='-XX:AOTCache=build/linuccino.aot -Xlog:aot*=off,cds*=off' ;; esac
+[ -f build/java-home ] || { echo "linuccino: not built yet, run ./gradlew build" >&2; exit 125; }
+set -- "$(cat build/java-home)/bin/java" -Xmx2g --enable-native-access=ALL-UNNAMED -XX:+UseSerialGC -XX:-DontCompileHugeMethods $aot $JAVA_OPTS \
+  -cp build/linuccino-0.1.jar linuccino.Main "$@"
+[ -n "$LINUCCINO_TTY" ] || exec "$@" # so that a signal to this process reaches the VM
+"$@"
