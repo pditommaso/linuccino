@@ -1,6 +1,7 @@
 # Status
 
-A proof of concept. Tested on macOS arm64, and in CI on Linux x86-64 and arm64.
+A proof of concept. The host's CPU can be arm64 or amd64, since the kernel and, by default, the programs run as JVM bytecode: tested on
+macOS arm64, and in CI on Linux amd64 and arm64. The images are linux/arm64 ones on every host: see [Limitations](#limitations).
 
 ## What works
 
@@ -18,7 +19,9 @@ A proof of concept. Tested on macOS arm64, and in CI on Linux x86-64 and arm64.
 ## Limitations
 
 - **Network:** IPv4 only, no `ping` beyond the gateway, no UDP ports with `-p`, and no network between machines. `--disk` machines have loopback only.
-- **Images:** linux/arm64 only. No zstd-compressed layers.
+- **Images:** linux/arm64 only, on amd64 hosts too. Of an image built for several CPUs the arm64 variant is taken, and an image without
+  one is refused. Running in a JVM does not change this: the programs in an image are machine code, and the emulator, the interpreter
+  and the translator read only arm64 code. No zstd-compressed layers.
 - **Storage:** disks are read-only, and changes outside `-v` live in the guest's memory. Extended attributes and file watchers do not
   work on volumes, and a `chmod` there changes your real files, except that it sets no setuid or setgid bit.
 - **Speed and memory:** see [Performance](performance.md). Not for compute-heavy work: `pip install six` takes 33 seconds, `apk add curl` 13. `--native` helps, on arm64 hosts.

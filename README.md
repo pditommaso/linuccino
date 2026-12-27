@@ -23,7 +23,8 @@ If you do not need the JVM, use go-linux: it is faster and more complete.
 
 ## Features
 
-- **Runs linux/arm64 images from any registry**, on any host, with your `docker login`: Redis, nginx, Python, Node.js, Perl, Go programs
+- **Runs linux/arm64 images from any registry**, with your `docker login`: Redis, nginx, Python, Node.js, Perl, Go programs
+- **On arm64 and amd64 hosts alike**: the images are arm64 ones on both, and run as JVM bytecode
 - **Works like `docker run`**: environment, user, entrypoint, pipes, exit status, interactive terminal
 - **Network**: internet access and published ports
 - **Volumes**: directories and files of the host, and named volumes
