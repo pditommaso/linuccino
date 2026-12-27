@@ -8,17 +8,15 @@ import run.endive.runtime.*;
 import run.endive.runtime.Memory;
 
 /**
- * Experiment: runs the guest's arm64 code as JVM bytecode translated straight from it, in place of the emulator's
- * run loop (kw_run, see unkernel's include/kw_emu.h). What it does not translate, the emulator runs.
+ * Experiment: runs the guest's arm64 code in place of the emulator's run loop (kw_run, see unkernel's include/kw_emu.h): hot code
+ * as JVM bytecode translated straight from it, the rest in {@link Interp}. What neither knows, the emulator runs.
  */
 public final class Cpu {
     /** Set before boot. The kernel's functions call the hooks below only through {@link Patch}. */
     public static volatile boolean enabled;
     public static final boolean CHECK = Boolean.getBoolean("linuccino.direct.check");
-    private static final int THRESHOLD = Integer.getInteger("linuccino.direct.threshold", 5);
-
-    /** How many instructions the emulator runs at a time in code that is not hot: more costs less, but finds it later. */
-    private static final int STRETCH = Integer.getInteger("linuccino.direct.stretch", 2000);
+    /** How often the interpreter comes to a place before it is translated. */
+    private static final int THRESHOLD = Math.min(Integer.getInteger("linuccino.direct.threshold", CHECK ? 5 : 3000), Short.MAX_VALUE);
 
     private static final int PHYS = 0, PGD = 8, IRQ = 16, BUDGET = 24, ICOUNT = 32, KIND = 40, ACCESS = 44, ADDR = 48, INSN = 56;
     private static final int PC = 256, NZCV = 264, FPCR = 268, FPSR = 272, TPIDR = 280, V = 288;
@@ -27,10 +25,12 @@ public final class Cpu {
     /** Translated code: runs from its first instruction, leaves the state in the Cpu, returns the next pc. */
     public abstract static class Unit { public abstract long run(Cpu c); }
 
-    /** A pc the guest ran: its first block's length, and its translation once hot. */
+    /** A pc that is hot: its first block's length, and its translation once made. */
     static final class Entry {
         long pc;
-        int gen, n, count;
+        int gen, n;
+        /** Translating it did not work: it stays with the interpreter. */
+        boolean failed;
         boolean fp;
         Unit unit;
         /** The same pc with a unit, while and after another thread makes it. */
@@ -60,10 +60,10 @@ public final class Cpu {
     public long fa, fb;
     long pc;
 
-    private static final int SETS = 1024;
-    final long[] readTag = new long[SETS], writeTag = new long[SETS];
-    final byte[][] readPage = new byte[SETS][], writePage = new byte[SETS][];
-    final int[] readBase = new int[SETS], writeBase = new int[SETS];
+    static final int SETS = 1024;
+    final long[] readTag = new long[SETS], writeTag = new long[SETS], execTag = new long[SETS];
+    final byte[][] readPage = new byte[SETS][], writePage = new byte[SETS][], execPage = new byte[SETS][];
+    final int[] readBase = new int[SETS], writeBase = new int[SETS], execBase = new int[SETS];
 
     private final Memory mem;
     private final Instance instance;
@@ -71,16 +71,22 @@ public final class Cpu {
     private long cpu, regs;
     private long reserved = -1;
     /** Where a store-exclusive found a page it may not write; -1: nowhere. */
-    private long denied = -1;
+    long denied = -1;
     private int reservedSize, event;
     private int gen = 1;
     private final Entry[] cache = new Entry[1 << 14];
+    /** How often the guest came to a pc that has no entry, by the pc's low bits. */
+    private final short[] heat = new short[1 << 16];
     private final Map<Long, Entry> entries = new HashMap<>();
     /** The pages that code of any entry came from. */
     private final TreeSet<Long> codePages = new TreeSet<>();
     /** Threads that translate while the guest goes on; 0: it waits. */
     private static final int THREADS = Integer.getInteger("linuccino.direct.threads", CHECK ? 0 : Math.clamp(Runtime.getRuntime().availableProcessors() / 2, 1, 4));
-    private final ExecutorService translators = THREADS == 0 ? null : Executors.newFixedThreadPool(THREADS, Thread.ofPlatform().daemon().name("translator-", 0).factory());
+    private static final ExecutorService translators = THREADS == 0 ? null : Executors.newFixedThreadPool(THREADS, Thread.ofPlatform().daemon().name("translator-", 0).factory());
+
+    /** How often a new unit runs with no time left, so that HotSpot compiles it before the guest comes to it; 0: never. */
+    private static final int WARM = Integer.getInteger("linuccino.direct.warm", 300);
+    private static final ThreadLocal<Cpu> IDLE = ThreadLocal.withInitial(Cpu::new);
 
     public static int units, failed;
     public static long nanos, native_, emulated, steps, exits;
@@ -88,6 +94,20 @@ public final class Cpu {
     static long checked;
 
     private static Cpu self;
+
+    /** Not a guest's: for {@link #warm}. Its vector registers count as loaded, as it has no memory to load them from. */
+    private Cpu() {
+        mem = null;
+        instance = null;
+        pages = null;
+        vectors = true;
+    }
+
+    /** A unit's first runs are in HotSpot's interpreter, which is slower than ours: these make HotSpot compile it, on the translator's thread. */
+    static void warm(Unit unit) {
+        Cpu idle = IDLE.get();
+        for (int i = 0; i < WARM; i++) unit.run(idle);
+    }
 
     private Cpu(Memory mem, Instance instance) {
         this.mem = mem;
@@ -149,10 +169,12 @@ public final class Cpu {
         if (last - first >= 256) {
             Arrays.fill(readTag, -1);
             Arrays.fill(writeTag, -1);
+            Arrays.fill(execTag, -1);
         } else for (long p = first; p <= last; p++) {
             int i = (int) p & SETS - 1;
             if (readTag[i] == p) readTag[i] = -1;
             if (writeTag[i] == p) writeTag[i] = -1;
+            if (execTag[i] == p) execTag[i] = -1;
         }
         Long code = codePages.ceiling(first);
         if (code != null && code <= last) gen++;
@@ -161,6 +183,7 @@ public final class Cpu {
     private void flush() {
         Arrays.fill(readTag, -1);
         Arrays.fill(writeTag, -1);
+        Arrays.fill(execTag, -1);
         gen++;
     }
 
@@ -200,13 +223,14 @@ public final class Cpu {
             if (left == 0) return 0;
             Entry e = cache[(int) (pc >> 2) & cache.length - 1];
             if (e == null || e.pc != pc || e.gen != gen) e = find();
-            if (e == null) { // no code there: the emulator raises the fault
-                if (!emulate(1)) return -1;
-                continue;
-            }
-            if (e.next != null && e.next.isDone()) e = install(e);
-            if (e.unit == null && (e.count < 0 || e.next != null || ++e.count < THRESHOLD || !translate(e)) || e.fp && fpcr != 0) {
-                if (!emulate(Math.min(left, e.count < 0 ? e.n : Math.max(e.n, STRETCH)))) return -1;
+            if (e != null && e.next != null && e.next.isDone()) e = install(e);
+            if (e == null || e.unit == null || e.fp && fpcr != 0) { // not hot, or not translated yet
+                switch (CHECK ? Check.step(this) : Interp.run(this)) {
+                    case Interp.SVC -> { return 1; }
+                    case Interp.DENIED -> { return 2; }
+                    case Interp.EVENT -> { return -1; }
+                    default -> { }
+                }
                 continue;
             }
             exits++;
@@ -228,17 +252,44 @@ public final class Cpu {
         }
     }
 
+    /** The entry of the pc, which it has from when it is hot; null before, and where there is no code. */
     private Entry find() {
         Entry e = entries.get(pc);
-        if (e == null || e.gen != gen && !unchanged(e)) {
-            e = Translator.scan(this, pc);
-            if (e == null) return null;
+        int slot = (int) (pc >> 2) & cache.length - 1, h = (int) (pc >> 2) & heat.length - 1;
+        if (e != null && e.gen != gen && !unchanged(e)) { // other code now: it starts cold
+            entries.remove(pc);
+            if (cache[slot] == e) cache[slot] = null;
+            heat[h] = 0;
+            return null;
+        }
+        if (e == null) {
+            if (heat[h] < THRESHOLD && ++heat[h] < THRESHOLD || (e = Translator.scan(this, pc)) == null) return null;
             entries.put(pc, e);
             codePages.add(pc >>> 12);
+            translate(e);
         }
         e.gen = gen;
-        cache[(int) (pc >> 2) & cache.length - 1] = e;
+        cache[slot] = e;
         return e;
+    }
+
+    /** For the interpreter, after a jump to pc: whether the loop has a unit for it, or should make one. */
+    boolean stop(long pc) {
+        int i = (int) (pc >> 2);
+        Entry e = cache[i & cache.length - 1];
+        if (e != null && e.pc == pc) return e.unit != null || e.next != null && e.next.isDone();
+        i &= heat.length - 1;
+        return heat[i] >= THRESHOLD || ++heat[i] >= THRESHOLD;
+    }
+
+    /** The page of the code at pc, for the interpreter. False if there is none. */
+    boolean fillExec(long pc) {
+        int base = walk(pc, 8), i = (int) (pc >>> 12) & SETS - 1;
+        if (base < 0 || (base & 4095) != 0) return false;
+        execPage[i] = pages[base >>> 16];
+        execBase[i] = base & 0xffff;
+        execTag[i] = pc >>> 12;
+        return true;
     }
 
     private boolean unchanged(Entry e) {
@@ -273,7 +324,7 @@ public final class Cpu {
             return true;
         } catch (RuntimeException | LinkageError x) {
             if (failed++ < 5) x.printStackTrace();
-            e.count = -1;
+            e.failed = true;
             return false;
         } finally { nanos += System.nanoTime() - t; }
     }
@@ -293,7 +344,7 @@ public final class Cpu {
             return made;
         } catch (InterruptedException | ExecutionException x) {
             if (failed++ < 5) x.printStackTrace();
-            e.count = -1;
+            e.failed = true;
             return e;
         }
     }
@@ -484,11 +535,20 @@ public final class Cpu {
 
     // ---- less common operations of translated code
 
+    /** 1 << size bytes. One look at the table for every size, so that it is small enough for HotSpot to put it where it is called. */
     static long read(Cpu c, long va, int size) {
-        return switch (size) { case 3 -> r64(c, va); case 2 -> r32(c, va); case 1 -> r16(c, va); default -> r8(c, va); };
+        int i = (int) (va >>> 12) & SETS - 1, o = (int) va & 4095;
+        if (c.readTag[i] != va >>> 12 || o > 4096 - (1 << size)) return c.slowRead(va, 1 << size);
+        byte[] p = c.readPage[i];
+        o += c.readBase[i];
+        return switch (size) { case 3 -> (long) L.get(p, o); case 2 -> (int) I.get(p, o) & 0xffffffffL; case 1 -> (short) S.get(p, o) & 0xffffL; default -> p[o] & 0xffL; };
     }
     static void write(Cpu c, long va, long v, int size) {
-        switch (size) { case 3 -> w64(c, va, v); case 2 -> w32(c, va, v); case 1 -> w16(c, va, v); default -> w8(c, va, v); }
+        int i = (int) (va >>> 12) & SETS - 1, o = (int) va & 4095;
+        if (c.writeTag[i] != va >>> 12 || o > 4096 - (1 << size)) { c.slowWrite(va, v, 1 << size); return; }
+        byte[] p = c.writePage[i];
+        o += c.writeBase[i];
+        switch (size) { case 3 -> L.set(p, o, v); case 2 -> I.set(p, o, (int) v); case 1 -> S.set(p, o, (short) v); default -> p[o] = (byte) v; }
     }
 
     /** The bytes at va, which the guest reads and writes in one instruction: writable, and aligned to 1 << size. */
@@ -560,7 +620,8 @@ public final class Cpu {
         if (machine != null) return linuccino.arm.NativeCpu.stats();
         var top = STEPPED.entrySet().stream().sorted((a, b) -> b.getValue() - a.getValue()).limit(25)
                 .map(e -> "%08x x%d".formatted(e.getKey(), e.getValue())).toList();
-        return "direct: %d units in %d ms, %d failed; %.1f M instructions translated, %.1f M emulated, %.2f M of them inside units; %.1f M dispatches; %d checked %s"
-                .formatted(units, nanos / 1_000_000, failed, native_ / 1e6, emulated / 1e6, steps / 1e6, exits / 1e6, checked, top);
+        return "direct: %d units in %d ms, %d failed; %.1f M instructions translated, %.1f M interpreted, %.1f M emulated, %.2f M of them inside units; %.1f M dispatches; %d checked%s %s"
+                .formatted(units, nanos / 1_000_000, failed, (native_ - Interp.count) / 1e6, Interp.count / 1e6, emulated / 1e6, steps / 1e6, exits / 1e6, checked,
+                        CHECK ? ", %d interpreted and compared, %d wrong".formatted(Check.stepped, Check.steppedWrong) : "", top);
     }
 }

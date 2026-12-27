@@ -4,7 +4,7 @@ A proof of concept. Tested on macOS arm64, and in CI on Linux x86-64 and arm64.
 
 ## What works
 
-- **Linux 7.3 boots in the JVM**, translated to JVM bytecode at build time. A cached `hello-world` takes about 0.35 s.
+- **Linux 7.3 boots in the JVM**, translated to JVM bytecode at build time. A cached `hello-world` takes about 0.3 s.
 - **`run IMAGE`**: pulls an image from a registry, with your `docker login` if there is one, converts it to a disk, and runs it with its entrypoint,
   environment, user and directory. Separate stdout and stderr, binary-safe stdin, real exit codes, interactive terminal
   with Ctrl-C.
@@ -21,7 +21,7 @@ A proof of concept. Tested on macOS arm64, and in CI on Linux x86-64 and arm64.
 - **Images:** linux/arm64 only. No zstd-compressed layers.
 - **Storage:** disks are read-only, and changes outside `-v` live in the guest's memory. Extended attributes and file watchers do not
   work on volumes, and a `chmod` there changes your real files.
-- **Speed and memory:** see [Performance](performance.md). Not for compute-heavy work: `pip install six` takes 70 seconds, `apk add curl` 18. `--native` helps, on arm64 hosts.
+- **Speed and memory:** see [Performance](performance.md). Not for compute-heavy work: `pip install six` takes 33 seconds, `apk add curl` 13. `--native` helps, on arm64 hosts.
 - **One guest CPU**, no snapshots of your own machines, no `exec` into a running machine, no Java API yet.
 - **Process 1** is the init, not the program, so images built on s6-overlay will not start.
 - **Terminal:** `run` keeps the window size it had at the start; `--disk` machines do not know it.

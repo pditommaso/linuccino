@@ -93,7 +93,9 @@ public final class Main {
                 return runs ? Run.initrd(base) : base;
             } catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
         };
-        WasmModule module = runtime ? Parser.parse(Files.readAllBytes(kernelFile)) : Vmlinux.load();
+        // The build checked the module when it translated it: checking it again, as Vmlinux.load() does, takes 20 ms of every start.
+        WasmModule module = runtime ? Parser.parse(Files.readAllBytes(kernelFile))
+                : Parser.builder().withValidation(false).build().parse(() -> Vmlinux.class.getResourceAsStream("Vmlinux.meta"));
         Function<Instance, run.endive.runtime.Machine> code = runtime
                 ? MachineFactoryCompiler.builder(module).withInterpreterFallback(InterpreterFallback.SILENT)
                         .withMethodSplitting(split).compile()

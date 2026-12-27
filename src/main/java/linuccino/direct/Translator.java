@@ -11,7 +11,8 @@ import java.util.*;
 /** Translates the arm64 code reachable from one pc into one JVM method, branches between its blocks included. */
 final class Translator {
     static final int MAX_BLOCK = 60;
-    private static final int MAX_UNIT = Integer.getInteger("linuccino.direct.unit", 250);
+    /** Small units: HotSpot takes much longer for one large method than for several small ones, and that is what the guest waits for. */
+    private static final int MAX_UNIT = Integer.getInteger("linuccino.direct.unit", 64);
     private static final int HUGE = 7900; // HotSpot does not compile methods over 8000 bytes
 
     private static final ClassDesc CPU = ClassDesc.of("linuccino.direct.Cpu"), FLAGS = ClassDesc.of("linuccino.direct.Flags"),
@@ -75,6 +76,7 @@ final class Translator {
             }
             if (t.size > HUGE && t.code.size() > MAX_BLOCK) continue;
             Cpu.Unit unit = define(b);
+            Cpu.warm(unit);
             e.fp = t.fp;
             e.sitePc = t.sitePc.stream().mapToLong(Long::longValue).toArray();
             e.siteLeft = t.siteLeft.stream().mapToInt(Integer::intValue).toArray();
@@ -634,7 +636,7 @@ final class Translator {
     }
 
     /** The mask of a logical immediate, 0 if there is none. */
-    private static long mask(int n, int s, int r, boolean wide) {
+    static long mask(int n, int s, int r, boolean wide) {
         if (n != 0 && !wide) return 0;
         int len = 31 - Integer.numberOfLeadingZeros(n << 6 | ~s & 63);
         if (len < 1) return 0;

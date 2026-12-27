@@ -26,7 +26,7 @@ If you do not need the JVM, use go-linux: it is faster and more complete.
 - **Works like `docker run`**: environment, user, entrypoint, pipes, exit status, interactive terminal
 - **Network**: internet access and published ports
 - **Volumes**: directories and files of the host, and named volumes
-- **Starts fast**: `hello-world` in about 0.35 s, from a snapshot of a booted kernel
+- **Starts fast**: `hello-world` in about 0.3 s, from a snapshot of a booted kernel
 - **Coding agents**: [ready-made images](docs/usage.md#coding-agents) run fx or Pi on a project of yours, and see only that directory of your files
 - **Compiles hot code**: arm64 instructions become JVM bytecode while the program runs
 - **Native mode**: on arm64 hosts, `--native` runs big programs 5 to 10 times faster, for images you trust

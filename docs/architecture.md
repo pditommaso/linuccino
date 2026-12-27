@@ -1,7 +1,7 @@
 # Architecture
 
-Linuccino is one Java process with a whole Linux machine inside: the kernel is JVM bytecode, and your program is arm64 code that the
-kernel's emulator, or our translator, runs.
+Linuccino is one Java process with a whole Linux machine inside: the kernel is JVM bytecode, and your program is arm64 code, run by an
+interpreter and a translator written in Java.
 
 ```mermaid
 flowchart LR
@@ -14,7 +14,7 @@ flowchart LR
             kernel[Linux kernel<br/>as JVM bytecode]
             program[Your program<br/>arm64 code]
         end
-        cpu["Emulator and direct/<br/>run arm64 code"]
+        cpu["direct/<br/>runs arm64 code"]
         net["net/<br/>TCP/IP and file server"]
     end
 
@@ -23,6 +23,92 @@ flowchart LR
     cpu -->|run| program
     kernel <-->|Ethernet card| net <--> outside
 ```
+
+## Key components
+
+Two components come from the unkernel project, unchanged: the Linux kernel and its arm64 emulator. Two are part of Linuccino, in the `direct/`
+package: an interpreter and a translator, which run your program faster than the emulator does.
+
+```mermaid
+flowchart LR
+    subgraph unkernel["unkernel: WebAssembly, made JVM bytecode by Endive"]
+        kernel[Linux kernel]
+        emulator[arm64 emulator]
+    end
+    subgraph pkg["direct/: Linuccino, in Java"]
+        cpu[Run loop]
+        interpreter[Interpreter]
+        translator[Translator]
+        methods[Java methods]
+    end
+    kernel -->|run this program| cpu
+    cpu -->|"system call, page fault,<br/>time slice over"| kernel
+    cpu -->|cold code| interpreter
+    cpu -->|hot code| methods
+    interpreter -.->|"address that<br/>became hot"| translator
+    translator -.->|writes| methods
+    interpreter -->|"instructions it<br/>does not handle"| emulator
+    methods -->|rare instructions| emulator
+```
+
+| Component | Source | Runs | Guest instructions a second |
+|---|---|---|---|
+| [unkernel](#unkernel) | unkernel project, as WebAssembly | the Linux kernel: everything outside your program's own code | not applicable: it is not arm64 code |
+| [Emulator](#emulator) | part of unkernel | instructions the two below do not handle; everything with `--no-jit` | about 30 million |
+| [Interpreter](#interpreter) | Linuccino, `direct/Interp` | cold code: all code at first | 110 million |
+| [Translator](#translator) | Linuccino, `direct/Translator` | hot code, as Java methods | 650 million, once HotSpot has compiled the method |
+
+Speeds were measured on a shell loop: see [Performance](performance.md#where-the-time-goes-now). The run loop in `direct/Cpu` picks between them:
+see [The loop](#the-loop).
+
+### unkernel
+
+- **What it is.** The Linux kernel, compiled from C to one WebAssembly module by the [unkernel](https://github.com/pithings/unkernel) project, with
+  an arm64 emulator linked in for user programs. At build time [Endive](https://github.com/bytecodealliance/endive) turns the module into JVM
+  classes, which HotSpot compiles like any Java code. The kernel itself is therefore never emulated.
+- **What it does.** System calls, processes, memory, file systems, TCP/IP, scheduling. It is Linux, not a reimplementation of its system calls, so
+  images run unmodified.
+- **Memory.** The module's memory is a set of `byte[]` arrays in the JVM, 256 MiB by default (`--mem`). Your program's pages are inside it, and the
+  kernel's page tables say where.
+- **Host interface.** The kernel imports a console, a clock, random numbers, block devices and a network card, implemented by `Machine`, `Disks`
+  and `net/Net`. Each of its tasks runs on a thread of its own (`Tasks`).
+- **Running a program.** The kernel calls its emulator with the program's registers and an instruction budget, the time slice. The call returns
+  when the kernel is needed. The build redirects this call to `direct/Cpu` (`direct/Patch`), where the interpreter and the translator take over.
+
+### Emulator
+
+- **What it is.** An arm64 CPU written in C, part of unkernel, so it is JVM bytecode like the kernel. It is one function, which Endive has to split
+  into 189 methods that share their variables in an array.
+- **What it does.** It reads one instruction of the program, applies it to registers kept in the kernel's memory, and continues with the next. It
+  handles every instruction, and reports system calls and faults to the kernel.
+- **In the default mode** it runs only what the interpreter and the translator do not handle. In the two programs profiled in
+  [Performance](performance.md#where-the-time-goes-now) that was 4 to 5% of the guest's time:
+  - floating-point and vector arithmetic in cold code;
+  - rare instructions in hot code, such as SHA and AES, and floating point that Java cannot reproduce exactly;
+  - an instruction that faults: it is run again on the emulator, which reports the fault to the kernel;
+  - the last instructions of a time slice, when fewer remain than the next block of translated code needs.
+- **Reference.** `--no-jit` runs everything on the emulator, and `direct/Check` compares the interpreter's and the translator's results with its own.
+- **Its own JIT** compiles hot arm64 code to WebAssembly. Only `--wasm-jit` uses it.
+
+### Interpreter
+
+- **What it is.** `direct/Interp`: a Java loop that decodes one instruction at a time with a `switch`.
+- **What it does.** It runs cold code, which is all code at first. For each instruction it reads the word from the guest's memory, decodes it, and
+  applies it to registers held in a Java array.
+- **Coverage.** Integer arithmetic, branches, loads and stores, atomics. Every other instruction goes to the emulator, one at a time.
+- **Hot code.** It counts arrivals at the targets of calls, returns and backward jumps. The 3,000th arrival at an address sends it to the
+  translator, and interpretation continues until the method is ready.
+- **Purpose.** It needs no preparation, unlike the translator, and is three to four times faster than the emulator. Translation can therefore wait
+  for the 3,000th visit, which leaves HotSpot far fewer methods to compile.
+
+### Translator
+
+- **What it is.** `direct/Translator`, with `Simd` for vector instructions. The methods it writes call `Flags`, `Fp` and `Vec` at run time.
+- **What it does.** It executes nothing itself. Starting at a hot address, it reads up to 64 instructions and writes one Java method with the same
+  effect, using Java's class file API: guest registers become local variables, and branches inside the method become jumps.
+- **Threads.** Translation runs on up to four threads of its own; the program continues in the interpreter meanwhile.
+- **HotSpot** then compiles the method to machine code. That takes much longer than the translation, which is why only hot code is translated.
+- **Coverage.** Integer, floating-point and most vector instructions. For a rare instruction, the method calls the emulator and then continues.
 
 ## Build
 
@@ -35,9 +121,8 @@ flowchart LR
     snapshot -->|training run| aot[linuccino.aot<br/>loaded classes, profiles]
 ```
 
-- [unkernel](https://github.com/pithings/unkernel) is Linux compiled to one WebAssembly module, with an arm64 CPU emulator linked in for
-  user programs. [Endive](https://github.com/bytecodealliance/endive) translates it to JVM classes. Neither needed a change.
-- The snapshot is the guest's memory (16 MB), saved where our init would take an image, so it serves every image. The kernel makes this
+- Endive translates [unkernel](#unkernel), kernel and emulator, to JVM classes. Neither project needed a change.
+- The snapshot is the guest's memory (16 MB), saved where the guest's init would take an image, so it serves every image. The kernel makes this
   possible: it parks every task so that nothing of it is left on a JVM stack.
 - The hooks belong to the exact kernel build that `scripts/fetch-assets.sh` downloads.
 
@@ -75,36 +160,36 @@ sequenceDiagram
 
 ## How your program's code runs
 
-Your program is arm64 machine code, which the JVM cannot run. Two parts deal with it:
+Your program is arm64 machine code, which the JVM cannot run. Three of the [key components](#key-components) deal with it:
 
-- The **emulator** performs the instructions. It reads one, works out what it means, does it, and goes on to the next. It can start at once, but
-  repeats that work each time the same instruction comes round. It is part of unkernel, so it is JVM bytecode like the rest of the kernel.
-- The **translator** (`direct/Translator`) performs nothing. It reads a piece of code once and writes a Java method that does the same. That takes
-  time first, but then the method runs without reading the arm64 code again.
+- The **[interpreter](#interpreter)** starts at once, but decodes an instruction every time it runs.
+- The **[translator](#translator)** decodes a piece of code once and writes a Java method for it, which takes time first.
+- The **[emulator](#emulator)** runs what the two others do not handle.
 
-Most code of a large program runs only a few times, and translating it would cost more than it saves. So everything starts in the
-emulator, and only what keeps coming back is translated. HotSpot does the same with Java bytecode.
+Most code of a large program runs only a few times, and translating it would cost more than it saves: HotSpot has to compile each new method,
+and that takes much longer than writing it. So all code starts in the interpreter, and only code that runs often is translated. HotSpot does the
+same with Java bytecode.
 
 This is the default mode; the other [modes](#modes) replace the translator, or leave it out.
 
 ### The loop
 
-When the kernel lets a program run, it calls its emulator. The build has put a hook there, so the call arrives in `direct/Cpu`. That takes over the program's
-registers, and then runs one piece of code after the other:
+When the kernel lets a program run, it calls its emulator. The build has put a hook there, so the call arrives in `direct/Cpu`. That takes over
+the program's registers, and then runs one piece of code after the other:
 
 ```mermaid
 flowchart LR
     next[Next piece of<br/>arm64 code] --> known{Java method<br/>for it?}
     known -->|yes| method[Run the method]
-    known -->|no| emulator[Emulate it, one<br/>instruction at a time]
+    known -->|no| interpreter[Interpret it, one<br/>instruction at a time]
     method --> needed{Kernel<br/>needed?}
-    emulator --> needed
+    interpreter --> needed
     needed -->|no| next
     needed -->|yes| kernel[Linux kernel,<br/>then go on]
 ```
 
-- **With a method**, that runs and returns the address to go on from. It holds up to 250 instructions, and can loop within them.
-- **Without one**, the emulator runs a stretch of up to 2,000 instructions before the loop looks again.
+- **With a method**, that runs and returns the address to go on from. It holds up to 64 instructions, and can loop within them.
+- **Without one**, the interpreter goes on until a call, a return or a jump backwards leads to a place that has a method, or that has just become hot.
 - **The kernel is needed** for a system call, a page fault, an interrupt, or at the end of a time slice. The registers go back to where the kernel
   expects them. Once it has done its part, it calls again, and the program goes on.
 
@@ -114,11 +199,13 @@ Code that keeps coming back gets faster in two steps, both on other threads whil
 
 ```mermaid
 flowchart LR
-    cold["Emulated<br/>22 million instructions/s"] -->|"5th visit:<br/>direct/Translator"| warm["Java method,<br/>interpreted by HotSpot"]
-    warm -->|"hot:<br/>HotSpot compiles it"| hot["Machine code<br/>190 million instructions/s"]
+    cold["Interpreted<br/>110 million instructions/s"] -->|"3,000th visit:<br/>direct/Translator"| warm["Java method,<br/>interpreted by HotSpot"]
+    warm -->|"at once:<br/>HotSpot compiles it"| hot["Machine code<br/>650 million instructions/s"]
 ```
 
-The slow start of large programs is the time they spend in the first two boxes: see [Performance](performance.md#where-the-time-goes-now).
+HotSpot's bytecode interpreter is slower than `direct/Interp`. So the translator's thread calls each new method 300 times with an empty time
+slice, which makes it return at once: the calls alone make HotSpot compile the method before the guest reaches it. Where the time of large programs
+goes: see [Performance](performance.md#where-the-time-goes-now).
 
 ### Inside a method
 
@@ -139,7 +226,8 @@ Floating-point results that Java cannot reproduce exactly are also left to the e
 
 Programs load libraries, and some, such as Node.js, write new machine code as they run. The kernel tells which pages changed.
 Usually they hold only data, and nothing happens. If one holds translated code, every method is compared with memory once, before it runs again. If
-its arm64 code is the same, the method stays. If not, that code starts again in the emulator.
+its arm64 code is the same, the method stays. If not, that code starts again in the interpreter, which reads the guest's memory each time and
+so needs no such check.
 
 ## Network and host files
 
@@ -162,15 +250,15 @@ flowchart LR
 ```
 
 - `net/Net` ends the guest's connections and goes on with ordinary Java sockets, so nothing on the host needs configuring.
-- Only our init can attach to the file server, before your program starts.
+- Only the guest's init can attach to the file server, before your program starts.
 
 ## Who translates what
 
 | What | From → to | Done by | When |
 |---|---|---|---|
 | Linux kernel, including its arm64 emulator | wasm → JVM bytecode | Endive | at build time |
-| Hot code of your programs | arm64 → JVM bytecode | our `direct/` package | while running |
-| Cold code of your programs | not translated, emulated | unkernel's emulator, itself translated by Endive | while running |
+| Hot code of your programs | arm64 → JVM bytecode | `direct/Translator` | while running |
+| Cold code of your programs | not translated, interpreted | `direct/Interp`; unkernel's emulator for the instructions it does not handle | while running |
 | All of that bytecode | JVM bytecode → machine code | HotSpot | while running |
 
 `direct/` uses no translation library, only Java's class file API to write the classes.
@@ -184,7 +272,7 @@ These options change the table. They go before `run`, as in `./linuccino --no-ji
 | none | arm64 → JVM bytecode, by `direct/` | translated at build time | run things: the fastest that works on every host |
 | `--native` | copied as arm64 machine code, by `arm/` | the same | run images you trust much faster, on arm64 hosts: see [Native mode](native-mode.md) |
 | `--wasm-jit` | arm64 → wasm, by the emulator's own JIT, then wasm → JVM bytecode, by Endive | the same | compare with the original design; slower to warm up and once warm |
-| `--no-jit` | not translated: the emulator runs everything | the same | check whether a problem comes from translation; very short programs can be slightly faster |
+| `--no-jit` | neither translated nor interpreted by `direct/`: the emulator runs everything | the same | check whether a problem comes from the interpreter or the translator |
 | `--runtime-compile` | as with `--wasm-jit`, or not at all with `--no-jit` | translated at every start (about 4 s more), from the `--kernel` file if given | try another kernel build |
 | `--no-snapshot` | the same as without it | the same, but Linux boots on every `run` (0.25 s more) | check whether a problem comes from the snapshot |
 
@@ -201,8 +289,9 @@ Timings are in [Performance](performance.md).
 | `Tasks` | Kernel tasks as threads |
 | `Snapshot` | Save a machine, and load it |
 | `direct/Cpu` | Run loop for programs: finds hot code, guest memory access, calls the emulator |
+| `direct/Interp` | Interpreter for code that is not hot |
 | `direct/Translator`, `Simd` | arm64 to JVM bytecode; `Flags`, `Fp` and `Vec` are what it calls |
-| `direct/Check` | Compares translated instructions with the emulator, on random operands |
+| `direct/Check` | Compares translated and interpreted instructions with the emulator: on random operands, and one by one as a program runs |
 | `direct/Patch` | Build step: the hooks in the emulator |
 | `arm/` | `--native`: see [Native mode](native-mode.md) |
 | `Jit` | `--wasm-jit`: the emulator's wasm blocks to JVM classes |

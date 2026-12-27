@@ -10,7 +10,8 @@ scripts/fetch-assets.sh       # once, and after each change in guest/
 ./gradlew assemble            # build; the launcher ./linuccino uses the result
 scripts/smoke.sh              # all checks, about 90 s; pulls small images. Logs in build/smoke-*.log
 python3 scripts/host_test.py  # only network and volumes
-JAVA_OPTS='-Dlinuccino.direct.check=true -Dlinuccino.direct.fuzz=50000' ./linuccino run alpine true   # only the translator
+scripts/perf.py freeze /tmp/before; scripts/perf.py before=/tmp/before now=.   # wall times before and after a change
+JAVA_OPTS='-Dlinuccino.direct.check=true -Dlinuccino.direct.fuzz=50000' ./linuccino run alpine true   # only the translator and the interpreter
 JAVA_OPTS='-Dlinuccino.arm.fuzz=50000' ./linuccino --native run alpine true                          # only native mode, arm64 hosts
 ```
 
