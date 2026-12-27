@@ -27,6 +27,12 @@ for v in range(1, 60):
     for n in (1, 50, 100000):
         if g(n) != v * n: bad += 1
 print("remap bad:", bad, "of", 59 * 3)
+# branches on the zero register, hot: cbz xzr, cbnz xzr, cbz wzr, tbz xzr, tbnz xzr; each over "mov x0,#2", after "mov x0,#1"
+bad, h = 0, ctypes.CFUNCTYPE(ctypes.c_long)(base)
+for w, want in ((0xb400005f, 1), (0xb500005f, 2), (0x3400005f, 1), (0x3618005f, 1), (0x3718005f, 2)):
+    put(0, 0xd2800020, w, 0xd2800040, 0xd65f03c0); clear(base)
+    bad += sum(h() != want for i in range(6000))
+print("zero register bad:", bad)
 
 # every memory instruction below, 20,000 times each
 def pair(op, a, b, at): return op | at // 8 << 15 | b << 10 | 9 << 5 | a

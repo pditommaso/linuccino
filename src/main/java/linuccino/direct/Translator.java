@@ -326,8 +326,9 @@ final class Translator {
             jump(pc + ((long) w << 40 >> 45 << 2));
         } else if ((w & 0x7e000000) == 0x34000000) {
             Label taken = b.newLabel();
-            if (w < 0) b.lload(get(w & 31)).lconst_0().lcmp();
-            else b.lload(get(w & 31)).l2i();
+            push(w & 31, true); // 31 is zero here, not sp
+            if (w < 0) b.lconst_0().lcmp();
+            else b.l2i();
             if ((w >> 24 & 1) == 0) b.ifeq(taken);
             else b.ifne(taken);
             jump(pc + 4);
@@ -335,7 +336,8 @@ final class Translator {
             jump(pc + ((long) w << 40 >> 45 << 2));
         } else if ((w & 0x7e000000) == 0x36000000) {
             Label taken = b.newLabel();
-            b.lload(get(w & 31)).loadConstant(1L << ((w >>> 31) << 5 | w >> 19 & 31)).land().lconst_0().lcmp();
+            push(w & 31, true);
+            b.loadConstant(1L << ((w >>> 31) << 5 | w >> 19 & 31)).land().lconst_0().lcmp();
             if ((w >> 24 & 1) == 0) b.ifeq(taken);
             else b.ifne(taken);
             jump(pc + 4);
