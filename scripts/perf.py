@@ -19,7 +19,8 @@ WORK = {
     "sha256":     ([], ["alpine", "sh", "-c", "dd if=/dev/zero bs=1M count=8 2>/dev/null | sha256sum"],
                    "2daeb1f36095b44b318410b3f4e8b5d989dcc7bb023d1426c492dab0a3053e74  -\n"),
     "fork":       ([], ["alpine", "sh", "-c", "i=0; while [ $i -lt 300 ]; do /bin/busybox true; i=$((i+1)); done; echo $i"], "300\n"),
-    "files":      ([], ["alpine", "sh", "-c", "find / -xdev -type f | xargs cat 2>/dev/null | wc -c; ls -lR / 2>/dev/null | wc -l"], None),
+    # The listing has /proc in it, so its length depends on how many threads the guest's init has just then: not compared.
+    "files":      ([], ["alpine", "sh", "-c", "find / -xdev -type f | xargs cat 2>/dev/null | wc -c; ls -lR / 2>/dev/null | wc -l >&2"], None),
     "py-hello":   ([], [PY, "python", "-c", "print(1)"], "1\n"),
     "node-hello": ([], ["node:22-alpine", "node", "-e", "console.log(1)"], "1\n"),
     "py-compute": ([], [PY, "python", "-c", COMPUTE], None),
