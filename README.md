@@ -49,6 +49,9 @@ Then:
 # A one-liner in Python
 ./linuccino run python:3.13-alpine python -c 'import sys; print(sys.version)'
 
+# A page fetched with curl, over HTTPS
+./linuccino run curlimages/curl -s https://example.com
+
 # The current directory, in the container
 ./linuccino run -v "$PWD":/src -w /src alpine ls -l
 

@@ -28,6 +28,7 @@ echo hello | ./linuccino run alpine sha256sum
 
 # The internet, a directory of the host, and a published port (http://localhost:8080)
 ./linuccino run alpine wget -qO- http://example.com
+./linuccino run curlimages/curl -s https://example.com
 ./linuccino run -v "$PWD":/src -w /src alpine ls -l
 ./linuccino run -p 8080:80 -v "$PWD":/usr/share/nginx/html:ro nginx:alpine
 ```
