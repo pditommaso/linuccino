@@ -21,7 +21,8 @@ jit=; n=$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 16); [ "$n" -ge 6 ] && 
 # No machine code that HotSpot drops when a branch goes the other way for once, as at the end of a time slice. Not for --native: its
 # guest code is not HotSpot's, and the kernel is slightly faster with such code.
 traps=-XX:PerMethodTrapLimit=0; for a; do case $a in run) break ;; --native) traps= ;; esac; done
-set -- "$(cat build/java-home)/bin/java" -Xmx2g --enable-native-access=ALL-UNNAMED -XX:+UseSerialGC -XX:-DontCompileHugeMethods \
+# The heap, and the classes of translated code: what a guest can make the JVM take at most, next to the code cache's 240 MB.
+set -- "$(cat build/java-home)/bin/java" -Xmx2g -XX:MaxMetaspaceSize=768m --enable-native-access=ALL-UNNAMED -XX:+UseSerialGC -XX:-DontCompileHugeMethods \
   $traps $jit $aot $JAVA_OPTS \
   -cp build/linuccino-0.1.jar linuccino.Main "$@"
 [ -n "$LINUCCINO_TTY" ] || exec "$@" # so that a signal to this process reaches the VM

@@ -164,7 +164,8 @@ final class Machine {
         });
         imports.put("wasm_driver_virtio_init", a -> 0);
         imports.put("kw_host_jit_caps", a -> useJit ? Jit.CAPS : 0);
-        imports.put("kw_host_jit_compile", a -> jit.compile((int) a[0], (int) a[1], (int) a[2]));
+        // Only with --wasm-jit does the kernel have a reason to ask: otherwise it gets no code of its own choice into the JVM.
+        imports.put("kw_host_jit_compile", a -> useJit ? jit.compile((int) a[0], (int) a[1], (int) a[2]) : -1);
         imports.put("kw_host_jit_free", a -> { jit.free((int) a[0]); return 0; });
     }
 

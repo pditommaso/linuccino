@@ -26,6 +26,8 @@ public final class Main {
             options:
               --disk FILE         read-only disk image or tar (repeatable: /dev/wda, /dev/wdb, ...)
               --mem MIB           guest memory (default 256)
+              --timeout SECONDS   stop the machine after this long, with exit status 124 (default: never)
+              --volume-quota MIB  run: what the container may add to the volumes, in all (default: any amount)
               --cmdline TEXT      kernel command line
               --kernel FILE       kernel module (initramfs source; also the code with --runtime-compile)
               --runtime-compile   translate the module now instead of using the classes built in
@@ -44,6 +46,7 @@ public final class Main {
         String kernel = KERNEL, cmdline = null;
         List<Path> disks = new ArrayList<>();
         int mib = 256;
+        long timeout = 0, quota = 0;
         boolean virtual = true, split = true, verbose = false, runtime = false, direct = true, jit = false;
         Run.Options container = null;
         Path snapshot = Path.of("build/linuccino.snapshot"), make = null;
@@ -52,6 +55,8 @@ public final class Main {
                 case "--kernel" -> kernel = argv[++i];
                 case "--cmdline" -> cmdline = argv[++i];
                 case "--mem" -> mib = Integer.parseInt(argv[++i]);
+                case "--timeout" -> timeout = Long.parseLong(argv[++i]);
+                case "--volume-quota" -> quota = Long.parseLong(argv[++i]) << 20;
                 case "--disk" -> disks.add(Path.of(argv[++i]));
                 case "--no-snapshot" -> snapshot = null;
                 case "--make-snapshot" -> make = Path.of(argv[++i]);
@@ -112,7 +117,7 @@ public final class Main {
         Net net = null;
         if (run != null && (container.network || !run.exports().isEmpty())) {
             net = new Net(container.network, () -> console.interrupt(Machine.NET));
-            if (!run.exports().isEmpty()) P9.serve(net, run.exports());
+            if (!run.exports().isEmpty()) P9.serve(net, run.exports(), quota);
             try {
                 if (container.network) for (var p : container.ports.entrySet()) net.publish(p.getKey(), p.getValue());
             } catch (java.io.IOException e) { System.err.println("linuccino: " + e.getMessage()); System.exit(125); }
@@ -138,7 +143,8 @@ public final class Main {
         if (verbose) System.err.printf("[host] %s after %d ms%n", restored ? "snapshot loaded" : "booting", ms(t0));
         int status;
         try {
-            status = (Integer) CompletableFuture.anyOf(ended, vm.exit).get();
+            var end = CompletableFuture.anyOf(ended, vm.exit);
+            status = (Integer) (timeout > 0 ? end.get(timeout, java.util.concurrent.TimeUnit.SECONDS) : end.get());
             if (run != null && !ended.isDone()) { // the kernel stopped before the program did
                 System.err.println("linuccino: the machine stopped");
                 status = 125;
@@ -146,6 +152,9 @@ public final class Main {
         } catch (ExecutionException e) {
             e.getCause().printStackTrace();
             status = 254;
+        } catch (java.util.concurrent.TimeoutException e) {
+            System.err.println("linuccino: stopped after " + timeout + " s");
+            status = 124; // as timeout(1)
         }
         if (!vm.panicText().isEmpty()) System.err.println(vm.panicText());
         if (verbose) System.err.printf("[host] exit %d after %d ms, %d task switches%n", status, ms(t1), vm.switches());

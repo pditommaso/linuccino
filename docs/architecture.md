@@ -108,6 +108,8 @@ see [The loop](#the-loop).
   effect, using Java's class file API: guest registers become local variables, and branches inside the method become jumps.
 - **Threads.** Translation runs on up to four threads of its own; the program continues in the interpreter meanwhile.
 - **HotSpot** then compiles the method to machine code. That takes much longer than the translation, which is why only hot code is translated.
+- **Limit.** Each method is a class, so a guest could fill the JVM with them. At 16,384, all are dropped: HotSpot unloads them, and what is
+  still hot is translated again.
 - **Coverage.** Integer, floating-point and most vector instructions. For a rare instruction, the method calls the emulator and then continues.
 
 ## Build

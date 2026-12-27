@@ -10,7 +10,8 @@ Hello from Docker!
 This message shows that your installation appears to be working correctly.
 ```
 
-It is a proof of concept: it runs real software, but it is slow, and it is not a sandbox for hostile code. See [Status](docs/status.md).
+It is a proof of concept: it runs real software, but it is slow, and it is not a sandbox for hostile code. See [Status](docs/status.md)
+and [Security](docs/security.md).
 
 ## Why
 
@@ -70,7 +71,8 @@ Then:
 ## Documentation
 
 - [Usage](docs/usage.md): options, network, volumes, coding agents, private images, snapshots, full distros
-- [Status](docs/status.md): what works, limitations, security, next steps
+- [Status](docs/status.md): what works, limitations, next steps
+- [Security](docs/security.md): what protects the host, what was tested, what is missing
 - [Architecture](docs/architecture.md): how it works, the modes, the source files
 - [Native mode](docs/native-mode.md): guest programs as machine code, and what keeps them inside
 - [Performance](docs/performance.md): timings, what we learned, comparison with go-linux

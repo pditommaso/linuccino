@@ -33,8 +33,12 @@ public final class P9 {
     }
 
     private static final int PORT = 564, MESSAGE = 128 << 10, HEADER = 7, MAX_FIDS = 1 << 16;
+    /** The bits of a mode that the guest may set: a file of the host never becomes setuid or setgid. */
+    private static final int MODE = 01777;
+    /** What a name counts for, against the room that a quota leaves. */
+    private static final int NAME = 4096;
     private static final int EPERM = 1, ENOENT = 2, EIO = 5, EBADF = 9, EACCES = 13, EBUSY = 16, EEXIST = 17, ENOTDIR = 20, EISDIR = 21,
-            EINVAL = 22, ENFILE = 23, EROFS = 30, ENAMETOOLONG = 36, ENOTEMPTY = 39, ELOOP = 40, EOPNOTSUPP = 95, ESTALE = 116;
+            EINVAL = 22, ENFILE = 23, ENOSPC = 28, EROFS = 30, ENAMETOOLONG = 36, ENOTEMPTY = 39, ELOOP = 40, EOPNOTSUPP = 95, ESTALE = 116;
     private static final String OWNER = "linuccino.owner";
     private static final LinkOption NOFOLLOW = LinkOption.NOFOLLOW_LINKS;
 
@@ -43,8 +47,11 @@ public final class P9 {
         Errno(int code) { super(null, null, false, false); this.code = code; }
     }
 
-    /** Exports are attached to by their index. */
-    public static void serve(Net net, List<Export> exports) { net.service(PORT, () -> new Session(exports)); }
+    /** Exports are attached to by their index. quota: the bytes that the guest may add to them, in all; 0: any number. */
+    public static void serve(Net net, List<Export> exports, long quota) {
+        long[] room = quota > 0 ? new long[] {quota} : null;
+        net.service(PORT, () -> new Session(exports, room));
+    }
 
     /** What the guest calls a file: a path below the export, and the open file. */
     private static final class Fid {
@@ -64,13 +71,16 @@ public final class P9 {
 
     private static final class Session implements Net.Peer {
         private final List<Export> exports;
+        /** The bytes that the guest may still add, for all sessions; null: any number. */
+        private final long[] room;
         private final Map<Integer, Fid> fids = new HashMap<>();
         private final int me, myGroup;
         private Net.Conn conn;
         private ByteBuffer in = ByteBuffer.allocate(MESSAGE).order(ByteOrder.LITTLE_ENDIAN), out;
 
-        Session(List<Export> exports) {
+        Session(List<Export> exports, long[] room) {
             this.exports = exports;
+            this.room = room;
             try {
                 Map<String, Object> home = Files.readAttributes(
                         Path.of(Files.exists(Path.of("/proc/self")) ? "/proc/self" : System.getProperty("user.home")), "unix:uid,gid");
@@ -127,7 +137,7 @@ public final class P9 {
             for (var x : MESSAGES.entrySet()) if (m.contains(x.getKey())) return x.getValue();
             return EIO;
         }
-        private static final Map<String, Integer> MESSAGES = Map.of("not permitted", EPERM, "No space", 28, "Is a directory", EISDIR,
+        private static final Map<String, Integer> MESSAGES = Map.of("not permitted", EPERM, "No space", ENOSPC, "Is a directory", EISDIR,
                 "Not a directory", ENOTDIR, "Read-only", EROFS, "name too long", ENAMETOOLONG, "not empty", ENOTEMPTY,
                 "Cross-device", 18, "Too many open", ENFILE, "symbolic links", ELOOP);
 
@@ -200,6 +210,32 @@ public final class P9 {
             out.putLong(i.getEpochSecond()).putLong(i.getNano());
         }
 
+        // ---- quota
+
+        /** Takes room for what the guest adds, or gives back what it takes away (a negative number). */
+        private void take(long bytes) {
+            if (room == null) return;
+            if (bytes > room[0]) throw new Errno(ENOSPC);
+            room[0] -= bytes;
+        }
+
+        /** Counts the name that was just made, or takes it away again where there is no room for it. */
+        private void made(Path p) throws IOException {
+            try { take(NAME); }
+            catch (Errno e) {
+                Files.delete(p);
+                throw e;
+            }
+        }
+
+        /** What goes away with the name p: the name, and the content if it is a file's last one. */
+        private static long weight(Path p) {
+            try {
+                Map<String, Object> a = stat(p);
+                return NAME + ((mode(a) & 0170000) == 0100000 && (int) a.get("nlink") == 1 ? (long) a.get("size") : 0);
+            } catch (IOException e) { return 0; }
+        }
+
         // ---- owners
 
         private static UserDefinedFileAttributeView notes(Path p) { return Files.getFileAttributeView(p, UserDefinedFileAttributeView.class, NOFOLLOW); }
@@ -270,7 +306,7 @@ public final class P9 {
                     f.path = made;
                     // The mode may not even let the host's user in, but who makes a file may write it.
                     if (isNew) f.file = FileChannel.open(p, StandardOpenOption.READ, StandardOpenOption.WRITE, NOFOLLOW);
-                    if (isNew) Files.setAttribute(p, "unix:mode", mode & 07777);
+                    if (isNew) Files.setAttribute(p, "unix:mode", mode & MODE);
                     if (isNew) f.seen = stat(p);
                     else open(f, flags);
                     qid(f.seen);
@@ -290,14 +326,16 @@ public final class P9 {
                     Path p = path(f.export, changing(f, string()));
                     int mode = in.getInt();
                     Files.createDirectory(p);
+                    made(p);
                     own(p, f.uid, in.getInt());
-                    Files.setAttribute(p, "unix:mode", mode & 07777);
+                    Files.setAttribute(p, "unix:mode", mode & MODE);
                     qid(stat(p));
                 }
                 case 16 -> { // symlink
                     Fid f = fid();
                     Path p = path(f.export, changing(f, string()));
                     Files.createSymbolicLink(p, Path.of(string()));
+                    made(p);
                     qid(stat(p));
                 }
                 case 22 -> { // readlink
@@ -311,6 +349,7 @@ public final class P9 {
                     // link(2) of macOS would follow it, to any file of the host.
                     if (isLink(stat(old))) throw new Errno(EPERM);
                     Files.createLink(made, old);
+                    made(made);
                 }
                 case 74 -> { // renameat
                     Fid from = fid();
@@ -351,6 +390,7 @@ public final class P9 {
                     int n = in.getInt();
                     if (f.file == null || f.export.readOnly) throw new Errno(EBADF);
                     ByteBuffer b = in.slice(in.position(), n);
+                    take(Math.max(0, at + n - f.file.size()));
                     while (b.hasRemaining()) f.file.write(b, at + b.position());
                     out.putInt(n);
                 }
@@ -367,7 +407,7 @@ public final class P9 {
                     FileStore s = Files.getFileStore(fid().export.dir);
                     long block = 4096;
                     out.putInt(0x01021997).putInt((int) block).putLong(s.getTotalSpace() / block).putLong(s.getUnallocatedSpace() / block);
-                    out.putLong(s.getUsableSpace() / block).putLong(1 << 24).putLong(1 << 24).putLong(0).putInt(255);
+                    out.putLong(Math.min(s.getUsableSpace(), room == null ? Long.MAX_VALUE : room[0]) / block).putLong(1 << 24).putLong(1 << 24).putLong(0).putInt(255);
                 }
                 case 52 -> out.put((byte) 0); // lock: the guest's kernel keeps its own, and it is alone
                 case 54 -> { // getlock
@@ -429,6 +469,7 @@ public final class P9 {
 
         private void setattr(Fid f) throws IOException {
             if (f.export.readOnly) throw new Errno(EROFS);
+            if (f.path.isEmpty() && f.export.only != null) throw new Errno(EPERM); // the directory that the one file lies in
             int valid = in.getInt(), mode = in.getInt(), uid = in.getInt(), gid = in.getInt();
             long size = in.getLong();
             FileTime atime = FileTime.from(java.time.Instant.ofEpochSecond(in.getLong(), in.getLong()));
@@ -447,13 +488,14 @@ public final class P9 {
             Map<String, Object> a = stat(p);
             if (f.seen != null && !f.seen.get("ino").equals(a.get("ino"))) return; // deleted: nobody can tell
             if ((valid & 6) != 0) own(p, (valid & 2) != 0 ? uid : -1, (valid & 4) != 0 ? gid : -1);
-            if ((valid & 1) != 0 && !isLink(a)) Files.setAttribute(p, "unix:mode", mode & 07777);
+            if ((valid & 1) != 0 && !isLink(a)) Files.setAttribute(p, "unix:mode", mode & MODE);
             FileTime now = FileTime.from(java.time.Instant.now());
             if ((valid & 48) != 0) Files.getFileAttributeView(p, BasicFileAttributeView.class, NOFOLLOW).setTimes(
                     (valid & 32) == 0 ? null : (valid & 256) != 0 ? mtime : now, (valid & 16) == 0 ? null : (valid & 128) != 0 ? atime : now, null);
         }
 
-        private static void resize(FileChannel c, long size) throws IOException {
+        private void resize(FileChannel c, long size) throws IOException {
+            take(size - c.size());
             if (size > c.size()) c.write(ByteBuffer.allocate(1), size - 1);
             else c.truncate(size);
         }
@@ -473,27 +515,32 @@ public final class P9 {
                 if ((flags & 3) != 1) how.add(StandardOpenOption.READ);
                 if (write || (flags & 01000) != 0) how.add(StandardOpenOption.WRITE);
                 f.file = FileChannel.open(p, how);
-                if ((flags & 01000) != 0) f.file.truncate(0);
+                if ((flags & 01000) != 0) resize(f.file, 0);
             }
             f.seen = stat(p);
         }
 
         private void create(Path p, int mode, int uid, int gid, boolean modeLater) throws IOException {
             FileChannel.open(p, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).close();
+            made(p);
             own(p, uid, gid);
-            if (!modeLater) Files.setAttribute(p, "unix:mode", mode & 07777);
+            if (!modeLater) Files.setAttribute(p, "unix:mode", mode & MODE);
         }
 
-        private static void delete(Path p, boolean dir) throws IOException {
+        private void delete(Path p, boolean dir) throws IOException {
             boolean is = isDir(stat(p));
             if (is != dir) throw new Errno(is ? EISDIR : ENOTDIR);
+            long gone = weight(p);
             Files.delete(p);
+            take(-gone);
         }
 
         private void rename(Export e, String old, Fid dir, String name) throws IOException {
             if (dir.export != e) throw new Errno(18);
             String made = changing(dir, name);
+            long gone = Files.exists(path(e, made), NOFOLLOW) ? weight(path(e, made)) : 0; // what it replaces
             Files.move(path(e, old), path(e, made), StandardCopyOption.ATOMIC_MOVE);
+            take(-gone);
             for (Fid f : fids.values())
                 if (f.export == e && (f.path.equals(old) || f.path.startsWith(old + "/"))) f.path = made + f.path.substring(old.length());
         }

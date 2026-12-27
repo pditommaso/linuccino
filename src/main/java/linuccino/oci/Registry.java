@@ -113,6 +113,8 @@ final class Registry {
         private final MessageDigest sha = sha256();
         private final String digest;
         private boolean done;
+        /** Thrown again by every later read: GZIPInputStream drops what a read after its last member throws. */
+        private IOException wrong;
 
         Verified(InputStream in, String digest) {
             super(in);
@@ -125,12 +127,13 @@ final class Registry {
         }
 
         @Override public int read(byte[] b, int off, int len) throws IOException {
+            if (wrong != null) throw wrong;
             int n = in.read(b, off, len);
             if (n > 0) sha.update(b, off, n);
             if (n < 0 && !done) {
                 done = true;
                 String got = "sha256:" + HexFormat.of().formatHex(sha.digest());
-                if (!got.equals(digest)) throw new IOException("content does not match its digest: " + digest + ", got " + got);
+                if (!got.equals(digest)) throw wrong = new IOException("content does not match its digest: " + digest + ", got " + got);
             }
             return n;
         }

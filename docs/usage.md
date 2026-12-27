@@ -41,6 +41,10 @@ Run options are `-e`, `-u`, `-w`, `-v`, `-p`, `--network`, `--entrypoint` and `-
 go before `run`; `-h` lists them. Exit status 125 means Linuccino failed, 126 and 127 that the program could not be
 started or found. If a guest hangs on a terminal, use `pkill -f linuccino.Main` from another one: Ctrl-C goes to the guest.
 
+Two limits are machine options too. `--timeout SECONDS` stops the machine after that time, with exit status 124. `--volume-quota MIB` is what
+the container may add to all its volumes together: beyond it, writing fails with "No space left on device", and what it deletes or
+shortens counts back. Both are off unless given. What else is limited: see [Security](security.md#limits).
+
 The options that choose how programs run (`--native`, `--wasm-jit`, `--no-jit`) are in [Architecture](architecture.md#modes).
 
 ## Network
@@ -74,6 +78,7 @@ rm -r volumes/db        # deletes it
 - What the guest writes is a file of yours, shown as root's in the guest. Another owner set there is noted in an extended
   attribute, `linuccino.owner`, and the host's owner stays.
 - Links are resolved in the guest, so a link never leads out of the directory. Files, directories and links only: no sockets or pipes.
+- A file never becomes setuid or setgid on the host: `chmod` leaves those two bits out.
 - Changes on the host show in the guest after up to a second, but do not trigger its file watchers.
 - `-v` before `run` is something else: it prints timings.
 
@@ -163,7 +168,7 @@ Linuccino uses the arm64 one on any host; Docker can run either.
 - Read the API key you pass, and send data out: it has the internet and your local network.
 - With `--native`, the barrier around guest programs is weaker: see [Native mode](native-mode.md).
 
-Linuccino is [not a sandbox for hostile code](status.md).
+Linuccino is [not a sandbox for hostile code](security.md).
 
 ## Updates, private images and pull limits
 

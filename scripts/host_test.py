@@ -148,6 +148,13 @@ def limits():
     check('volume-limits', out == 'no\nro\ntext\ntext\nmore\nf\ng\nno link\n' and not os.path.lexists(tmp + '/x/hard'), out + e)
     check('volume-one-file', open(tmp + '/one').read() == 'text\nmore\n')
     check('volume-missing', run('-v', tmp + '/none:/x', 'alpine', 'true')[0] == 125)
+    # No setuid file of the host; 1 MiB for all volumes, which a file that shrinks gives back; a time limit.
+    os.mkdir(tmp + '/q')
+    rc, out, e = run('-v', tmp + '/q:/q', 'alpine', 'sh', '-c', 'dd if=/dev/zero of=/q/b bs=64k count=12 2>/dev/null; chmod 6755 /q/b; stat -c %a /q/b;'
+        ' dd if=/dev/zero of=/q/big bs=64k count=64 2>/dev/null || echo full; : > /q/b; dd if=/dev/zero of=/q/big bs=64k count=8 2>/dev/null && echo fits',
+        options=['--volume-quota', '1'])
+    check('volume-quota', out == '755\nfull\nfits\n' and os.stat(tmp + '/q/b').st_mode & 0o7000 == 0 and os.path.getsize(tmp + '/q/big') == 512 << 10, out + e)
+    check('timeout', run('alpine', 'sleep', '60', options=['--timeout', '2'])[0] == 124)
 
 def named():
     name = 'test-%d' % os.getpid()

@@ -131,6 +131,8 @@ Whole commands with and without each step, on 2026-12-26 (median of 2 or 3, take
 - **Skipping WebAssembly.** The emulator's own JIT makes wasm, which Endive can turn into bytecode (`--wasm-jit`). Translating arm64 straight to bytecode is 4 to 10 times
   faster once warm: methods stay below the 8,000 bytes that HotSpot compiles, and calls between blocks mostly disappear.
 - **Translating on other threads**, up to four. The guest goes on in the interpreter meanwhile.
+- **Dropping all units at 16,384**, and letting at most 1,024 wait for the translator. That is a limit for [security](security.md#limits), and
+  costs no time: `npm install express`, which makes 36,000 units, takes 65 s with or without it, and 1.4 GB of memory instead of 1.8.
 - **Smaller flushes.** The kernel tells which pages it changed. Before, any change made us compare all translated code with memory again, about 1,000 times a second.
 
 Translating on other threads, sooner than then, and smaller flushes together, before the steps above, some of it measured beside other tests:
@@ -194,7 +196,7 @@ JAVA_OPTS='-XX:StartFlightRecording=filename=/tmp/a.jfr' ./linuccino run alpine 
   Other programs on the host change a long run by 10% and more, so compare runs taken in turn, not on different days.
 - `JAVA_OPTS='-Dlinuccino.direct.check=true -Dlinuccino.direct.threshold=32767' ./linuccino -v run IMAGE ...` runs every interpreted instruction on the
   emulator too, and counts where they differ: 300 million instructions of Python, Node.js and BusyBox, none wrong.
-- These settings exist for experiments, as `-D` options in `JAVA_OPTS`: `linuccino.direct.threshold`, `.unit`, `.warm` and `.threads`, and `linuccino.arm.unit`,
+- These settings exist for experiments, as `-D` options in `JAVA_OPTS`: `linuccino.direct.threshold`, `.unit`, `.warm`, `.threads`, `.units` and `.waiting`, and `linuccino.arm.unit`,
   `.threshold` and `.pages`. `JAVA_OPTS` comes after the launcher's own options, so `-XX:CICompilerCount` and `-XX:PerMethodTrapLimit` can be given there too.
 - The launcher sets `-XX:-DontCompileHugeMethods`, which `--wasm-jit` needs: its methods are larger than HotSpot's limit.
 

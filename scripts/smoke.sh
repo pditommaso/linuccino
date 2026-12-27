@@ -40,11 +40,14 @@ if [ "$(cat build/smoke-snap-[1-4].log | grep -c 'snapshot loaded')" = 4 ] && gr
 then echo "ok   snapshot"; else echo "FAIL snapshot (build/smoke-snap-*.log)"; rc=1; fi
 python3 scripts/login_test.py || rc=1
 python3 scripts/host_test.py || rc=1
-# Code that changes while hot, and memory instructions: the translator against the emulator.
+# Code that changes while hot, and memory instructions: the translator against the emulator. Also with room for so few units
+# that they are dropped all the time.
 code() { ./linuccino "$@" run python:3.13-alpine python -uc "import base64,gzip;exec(gzip.decompress(base64.b64decode('$(gzip -c scripts/guest_code.py | base64 | tr -d '\n')')))" < /dev/null 2> /dev/null; }
-code --no-jit > build/smoke-code-want.log & code > build/smoke-code.log & wait
+code --no-jit > build/smoke-code-want.log & code > build/smoke-code.log &
+JAVA_OPTS='-Dlinuccino.direct.units=64 -Dlinuccino.direct.waiting=2' code > build/smoke-code-few.log & wait
 if grep -q '^memory: 145 ' build/smoke-code.log && grep -q '^smc bad: 0 ' build/smoke-code.log && grep -q '^remap bad: 0 ' build/smoke-code.log &&
-  grep -q '^zero register bad: 0$' build/smoke-code.log && cmp -s build/smoke-code.log build/smoke-code-want.log
+  grep -q '^zero register bad: 0$' build/smoke-code.log && cmp -s build/smoke-code.log build/smoke-code-want.log &&
+  cmp -s build/smoke-code-few.log build/smoke-code-want.log
 then echo "ok   guest-code"; else echo "FAIL guest-code (build/smoke-code.log)"; rc=1; fi
 container guest-atomic $'exclusive 0 ok\nexclusive 1 ok\nexclusive 2 ok\nrc=0' -v scripts/guest_atomic.py:/t.py:ro python:3.13-alpine timeout "${LIMIT:-100}" python /t.py < /dev/null || rc=1
 # Every other instruction, on random operands.

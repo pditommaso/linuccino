@@ -83,12 +83,18 @@ public final class Cpu {
     /** Threads that translate while the guest goes on; 0: it waits. */
     private static final int THREADS = Integer.getInteger("linuccino.direct.threads", CHECK ? 0 : Math.clamp(Runtime.getRuntime().availableProcessors() / 2, 1, 4));
     private static final ExecutorService translators = THREADS == 0 ? null : Executors.newFixedThreadPool(THREADS, Thread.ofPlatform().daemon().name("translator-", 0).factory());
+    /**
+     * How many pcs may have an entry, and how many translations may wait. Each unit is a class, and each one that waits holds its
+     * code: a guest that keeps making hot code would take the host's memory otherwise.
+     */
+    private static final int MAX_UNITS = Integer.getInteger("linuccino.direct.units", 1 << 14), MAX_WAITING = Integer.getInteger("linuccino.direct.waiting", 1024);
+    private static final java.util.concurrent.atomic.AtomicInteger waiting = new java.util.concurrent.atomic.AtomicInteger();
 
     /** How often a new unit runs with no time left, so that HotSpot compiles it before the guest comes to it; 0: never. */
     private static final int WARM = Integer.getInteger("linuccino.direct.warm", 300);
     private static final ThreadLocal<Cpu> IDLE = ThreadLocal.withInitial(Cpu::new);
 
-    public static int units, failed;
+    public static int units, failed, forgotten;
     public static long nanos, native_, emulated, steps, exits;
     static final Map<Integer, Integer> STEPPED = new HashMap<>();
     static long checked;
@@ -263,7 +269,13 @@ public final class Cpu {
             return null;
         }
         if (e == null) {
-            if (heat[h] < THRESHOLD && ++heat[h] < THRESHOLD || (e = Translator.scan(this, pc)) == null) return null;
+            if (heat[h] < THRESHOLD && ++heat[h] < THRESHOLD) return null;
+            if (waiting.get() >= MAX_WAITING) { // the translators are behind: it has to come as often again
+                heat[h] = 0;
+                return null;
+            }
+            if ((e = Translator.scan(this, pc)) == null) return null;
+            if (entries.size() >= MAX_UNITS) forget();
             entries.put(pc, e);
             codePages.add(pc >>> 12);
             translate(e);
@@ -271,6 +283,16 @@ public final class Cpu {
         e.gen = gen;
         cache[slot] = e;
         return e;
+    }
+
+    /** Drops all translated code, which HotSpot then unloads: what is still hot comes back. Units that other threads still make are not taken. */
+    private void forget() {
+        entries.clear();
+        codePages.clear();
+        Arrays.fill(cache, null);
+        Arrays.fill(heat, (short) 0);
+        gen++;
+        forgotten++;
     }
 
     /** For the interpreter, after a jump to pc: whether the loop has a unit for it, or should make one. */
@@ -314,7 +336,13 @@ public final class Cpu {
                 Entry made = new Entry();
                 made.pc = e.pc;
                 made.n = e.n;
-                e.next = translators.submit(() -> { code.translate(made); return made; });
+                waiting.incrementAndGet();
+                e.next = translators.submit(() -> {
+                    try {
+                        code.translate(made);
+                        return made;
+                    } finally { waiting.decrementAndGet(); }
+                });
                 return false;
             }
             code.translate(e);
@@ -620,8 +648,8 @@ public final class Cpu {
         if (machine != null) return linuccino.arm.NativeCpu.stats();
         var top = STEPPED.entrySet().stream().sorted((a, b) -> b.getValue() - a.getValue()).limit(25)
                 .map(e -> "%08x x%d".formatted(e.getKey(), e.getValue())).toList();
-        return "direct: %d units in %d ms, %d failed; %.1f M instructions translated, %.1f M interpreted, %.1f M emulated, %.2f M of them inside units; %.1f M dispatches; %d checked%s %s"
-                .formatted(units, nanos / 1_000_000, failed, (native_ - Interp.count) / 1e6, Interp.count / 1e6, emulated / 1e6, steps / 1e6, exits / 1e6, checked,
+        return "direct: %d units in %d ms, %d failed, %d times all dropped; %.1f M instructions translated, %.1f M interpreted, %.1f M emulated, %.2f M of them inside units; %.1f M dispatches; %d checked%s %s"
+                .formatted(units, nanos / 1_000_000, failed, forgotten, (native_ - Interp.count) / 1e6, Interp.count / 1e6, emulated / 1e6, steps / 1e6, exits / 1e6, checked,
                         CHECK ? ", %d interpreted and compared, %d wrong".formatted(Check.stepped, Check.steppedWrong) : "", top);
     }
 }
