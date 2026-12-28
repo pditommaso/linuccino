@@ -1,5 +1,7 @@
 # Linuccino
 
+<img src="docs/logo.svg" alt="A penguin in a coffee cup" width="240">
+
 Runs Linux container images **inside a JVM**. It boots a real Linux kernel, translated to JVM bytecode, and runs unmodified arm64
 programs on it. No Docker, no hypervisor, no root, no native library: only Java.
 
